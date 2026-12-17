@@ -55,11 +55,11 @@ insert into public.variations (id, exercise_id, owner_id, source, name)
 values ('f0000000-0000-4000-8000-0000000000aa', 'e0000000-0000-4000-8000-0000000000aa',
         'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'custom', 'Hammer press');
 
--- Owner can read everything they wrote. Counts are scoped to Ana's rows so the
--- test passes on a database that also holds imported or app-written data.
-select is((select count(*)::int from public.body_metrics where owner_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'), 1, 'owner reads own body metric');
-select is((select count(*)::int from public.plans where owner_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'), 1, 'owner reads own plan');
-select is((select count(*)::int from public.plan_entries where owner_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'), 1, 'owner reads own plan entry');
+-- Owner can read everything they wrote. Counts are scoped to the fixture rows
+-- so the test passes on a database that also holds imported or app-written data.
+select is((select count(*)::int from public.body_metrics where id = '10000000-0000-4000-8000-000000000001'), 1, 'owner reads own body metric');
+select is((select count(*)::int from public.plans where id = '20000000-0000-4000-8000-000000000001'), 1, 'owner reads own plan');
+select is((select count(*)::int from public.plan_entries where id = '21000000-0000-4000-8000-000000000001'), 1, 'owner reads own plan entry');
 select is((select count(*)::int from public.sessions where id = '30000000-0000-4000-8000-000000000001'), 1, 'owner reads own session');
 select is((select count(*)::int from public.sets where id = '32000000-0000-4000-8000-000000000001'), 1, 'owner reads own set');
 select is((select count(*)::int from public.exercises where id in ('e0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-0000000000aa')), 2, 'owner reads library + own exercise');
