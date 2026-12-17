@@ -19,4 +19,9 @@ export const env = {
   powersyncUrl: required('EXPO_PUBLIC_POWERSYNC_URL', process.env.EXPO_PUBLIC_POWERSYNC_URL),
   /** NestJS API base, e.g. http://192.168.1.10:3000/v1. Needed only for account deletion. */
   apiUrl: process.env.EXPO_PUBLIC_API_URL ?? '',
+  /** OAuth providers enabled in Supabase Auth, e.g. "google,apple". Buttons show only for these. */
+  authProviders: String(process.env.EXPO_PUBLIC_AUTH_PROVIDERS ?? '')
+    .split(',')
+    .map((p: string) => p.trim().toLowerCase())
+    .filter((p: string): p is 'google' | 'apple' => p === 'google' || p === 'apple'),
 };

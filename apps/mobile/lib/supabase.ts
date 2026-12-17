@@ -9,6 +9,8 @@ export const supabase = createClient(env.supabaseUrl, env.supabaseKey, {
     autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: false,
+    // OAuth on a phone returns a code to exchange (Google/Apple, FR-001).
+    flowType: 'pkce',
   },
 });
 

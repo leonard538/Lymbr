@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Button, Field, Screen, Text } from '@/components/ui';
+import { providerNames, signInWithProvider, type OAuthProvider } from '@/features/auth/oauth';
+import { env } from '@/lib/env';
 import { supabase } from '@/lib/supabase';
 import { space } from '@/theme/tokens';
 
@@ -10,6 +12,15 @@ export default function SignIn() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [oauthBusy, setOauthBusy] = useState<OAuthProvider | null>(null);
+
+  async function withProvider(provider: OAuthProvider) {
+    setError(null);
+    setOauthBusy(provider);
+    const message = await signInWithProvider(provider);
+    setOauthBusy(null);
+    if (message) setError(message);
+  }
 
   async function submit() {
     setError(null);
@@ -50,6 +61,17 @@ export default function SignIn() {
         onSubmitEditing={submit}
       />
       <Button label="Sign in" onPress={submit} loading={busy} disabled={!email || !password} />
+      {env.authProviders.map((p) => (
+        <Button
+          key={p}
+          variant="secondary"
+          label={`Continue with ${providerNames[p]}`}
+          onPress={() => withProvider(p)}
+          loading={oauthBusy === p}
+          disabled={oauthBusy !== null}
+          style={{ marginTop: space.m }}
+        />
+      ))}
       <Button
         variant="text"
         label="Create an account"
