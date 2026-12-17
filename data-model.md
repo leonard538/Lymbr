@@ -733,7 +733,7 @@ SQLite on the phone has fewer types than Postgres:
 
 ---
 
-## Built so far (phase 1 core, features 2.1–2.4)
+## Built so far (features 2.1–2.11)
 
 Differences from the tables above, decided while building:
 
@@ -741,5 +741,10 @@ Differences from the tables above, decided while building:
 - `session_entries` has `target_sets`, `target_reps_min` and `target_reps_max`, copied from the plan when the session starts, so a session never reads the plan again.
 - `wger_import_runs` records each import (RLS on, no policies: only the secret key reads it). An import marks library rows it didn't see as `is_active = false`; it never deletes them.
 - Inactive library rows still sync, so old sessions can show their names. Search filters on `is_active`.
-- Not built yet: `personal_records`, `gyms` (`sessions.gym_id` has no foreign key yet), `weekly_goals`, `push_tokens`, `app_config`, and everything social.
+- `personal_records` are rebuilt on the phone from a variation's sets after every change (`db/prs.ts`, shared `rebuildPRs`) and synced, so friends' feeds show PRs. Ids are UUID v5 of owner, variation and record, so every device writes the same rows. `improved` marks records that beat an earlier one.
+- `weekly_goals` ids are UUID v5 of owner and week start: one row per week a goal took effect; `profiles.weekly_goal` mirrors the current one. `nutrition_logs` ids are UUID v5 of owner and date (one log per day).
+- `gym_equipment.learned` marks equipment added because a session at that gym used it.
+- Social tables (`friendships`, `plan_shares`, `likes`, `comments`, `buddy_tags`, `notifications`, `push_tokens`, `app_config`) are online only: the app reads them through RPCs and never syncs another user's rows.
+- RLS policies that need another table call security-definer helpers (`can_view_session`, `can_view_plan`, `can_view_variation`, `can_view_exercise`, `can_view_equipment`), which avoids policy recursion.
+- `purge_soft_deleted(cutoff)` and `purgeable_photo_paths(cutoff)` (migration 0009, secret key only) back the nightly purge.
 - Local-only tables in the app (never synced): `photo_uploads` (the photo upload queue) and `failed_uploads` (changes the server refused, shown in Settings).

@@ -22,7 +22,7 @@ Read these first, in this order. `rules.md` overrides everything else.
 
 ```
 apps/mobile      Expo app (Expo Router, dev builds via EAS)
-apps/api         NestJS service: health, wger import, account deletion
+apps/api         NestJS service: health, wger import, account deletion, push, cleanup jobs
 packages/shared  Pure TypeScript logic shared by app and API
 supabase/        Supabase CLI config, migrations, tests
 powersync/       Sync Streams config and the local PowerSync service
@@ -47,7 +47,34 @@ Copy `apps/mobile/.env.example` and `apps/api/.env.example` to `.env` in the sam
 3. **Env files.** In `apps/mobile/.env`, use your PC's LAN IP (e.g. `http://192.168.1.7:54321`), not `127.0.0.1`: the phone is a different device. Phone and PC must be on the same Wi-Fi, and Windows Firewall must allow ports 54321, 8080 and 3000.
 4. **Development build.** The app uses native modules (SQLite, secure storage, camera), so Expo Go can't run it. With a phone plugged in (USB debugging on) or an emulator running: `pnpm --filter @lymbr/mobile android`. Or build in the cloud: `eas build --profile development --platform android` and install the APK. You only rebuild when native modules or `app.json` change.
 5. **Start.** `pnpm --filter @lymbr/mobile start` (it builds `@lymbr/shared` first), then open the installed app.
-6. **API (optional).** Only "Delete account" needs it: `pnpm --filter @lymbr/api build && pnpm --filter @lymbr/api start`.
+6. **API (optional).** "Delete account" and push notifications need it: `pnpm --filter @lymbr/api build && pnpm --filter @lymbr/api start`. Everything else, including Friends, talks to Supabase directly.
+
+### What the app has
+
+- **Today**: this week's goal and streak, plans scheduled today, recovery at a glance, a banner for a session left open 4+ hours, and links to Gyms, Body, the library and History.
+- **Session**: logging with the keypad, last time and PREVIOUS column per exercise, PR highlights with haptics, gym-aware swaps, and a finish summary with new bests, a muscle map and training buddies.
+- **Calendar**: month grid with cover photos, plan letters and scheduled days; a day opens its sessions, body weight, nutrition and notes, with Edit, Repeat and Save as plan.
+- **Progress**: this week's muscles, exercise and variation charts (top weight or volume, per unit), personal bests, reps at each weight, weekly muscles and recovery with readiness and soreness, body weight.
+- **Friends**: feed with likes and comments, search and invite link (`lymbr://add/<username>`), requests, block, friend profiles, shared plans with Copy, training buddies, and notifications.
+- **Settings**: units, week start, weekly goal (history kept per week), streak visibility, volume guide, notification types, CSV/JSON export, Google/Apple sign-in when enabled.
+
+### Push notifications
+
+Likes, comments, friend requests, shared plans and buddy tags reach the phone like this: a `notifications` row → database trigger → `POST /v1/webhooks/notifications` on the API → Expo Push. To turn it on:
+
+1. Run the API with `WEBHOOK_SECRET` set (any long random string) at a URL the database can reach. Locally the database runs in Docker, so use `http://host.docker.internal:3000/v1/webhooks/notifications`.
+2. Store the URL and the secret in Supabase Vault (SQL editor, or `docker exec -it supabase_db_lymbr psql -U postgres` locally):
+   ```sql
+   select vault.create_secret('https://<api host>/v1/webhooks/notifications', 'push_webhook_url');
+   select vault.create_secret('<same value as WEBHOOK_SECRET>', 'push_webhook_secret');
+   ```
+   Without these secrets the in-app notifications still work; no push is sent.
+3. Give the app an EAS project: `cd apps/mobile && eas init` writes `extra.eas.projectId` into `app.json`. Android also needs FCM credentials: `eas credentials` → Android → Google Service Account / FCM V1 key. Rebuild the development build afterwards.
+4. In the app: Settings → Notifications → Turn on.
+
+### Sign in with Google or Apple
+
+Optional. Enable the provider in Supabase Auth (dashboard → Authentication → Providers; locally `[auth.external.google]` / `[auth.external.apple]` in `supabase/config.toml`), add `lymbr://auth/callback` to the allowed redirect URLs, then list the providers in `apps/mobile/.env`: `EXPO_PUBLIC_AUTH_PROVIDERS=google,apple`. The buttons appear on the sign-in screen only for listed providers.
 
 | Command | What it does |
 |---|---|
@@ -63,8 +90,10 @@ Copy `apps/mobile/.env.example` and `apps/api/.env.example` to `.env` in the sam
 
 Local uses the Supabase CLI stack and the Docker PowerSync service. Dev and prod each have their own Supabase project and hosted PowerSync instance (`architecture.md` §8).
 
-- **Mobile app**: only the Supabase URL, the publishable key and the PowerSync URL, set in `apps/mobile/.env` locally and as EAS environment variables (`development`, `preview`, `production`) for builds.
-- **API**: the Supabase secret key and `ADMIN_SECRET` (for `POST /v1/admin/wger-import`), only in `apps/api/.env` or the host's environment.
+- **Mobile app**: only public values: the Supabase URL, the publishable key, the PowerSync URL, the API URL and `EXPO_PUBLIC_AUTH_PROVIDERS`, set in `apps/mobile/.env` locally and as EAS environment variables (`development`, `preview`, `production`) for builds.
+- **API**: the Supabase secret key, `ADMIN_SECRET` (for `POST /v1/admin/wger-import`), `WEBHOOK_SECRET` (push webhook), optional `EXPO_ACCESS_TOKEN`, and `JOBS_ENABLED` (nightly purge of rows deleted 30+ days ago, weekly push-token prune and wger import; keep it `true` on exactly one instance). Only in `apps/api/.env` or the host's environment.
+- **Supabase Vault** (per project): `push_webhook_url` and `push_webhook_secret` (see Push notifications).
+- **Minimum app version**: `app_config.min_supported_version` (default `1.0.0`). Raise it in the SQL editor to make older builds show an Update screen.
 - **PowerSync role password**: migration `0000_powersync.sql` creates `powersync_role` without a password. Once per hosted Supabase project, set one in the SQL editor and give it only to that project's PowerSync instance:
   `alter role powersync_role with password '<long random password>';`
 - **CI secrets** for the dev migration workflow (T028a): `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_DEV_PROJECT_REF`.

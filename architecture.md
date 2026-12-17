@@ -131,7 +131,9 @@ Owns everything the user does, offline included:
 - **Gym profiles and swap suggestions** (US8): local data plus the cached exercise library.
 - **Export** (US16): built from the local database into CSV and JSON, then shared with the system share sheet. No server needed.
 - **Photo uploads**: compressed on device, queued, uploaded when online.
-- **Social screens** (US11, 12, 14): online-only, use Supabase directly through TanStack Query.
+- **Social screens** (US11, 12, 14): online-only, call Supabase RPCs directly (`features/social/api.ts`, a small `useRemote` hook instead of TanStack Query); friends' data is never stored on the phone.
+- **Push**: registers the Expo push token in `push_tokens` when the user turns push on, removes it on sign-out, and opens the matching screen when a notification is tapped.
+- **Minimum version**: on launch it reads `app_config.min_supported_version` and shows a blocking Update screen for older builds (never when offline).
 
 ### 4.2 PowerSync (sync layer)
 
@@ -146,7 +148,7 @@ Owns everything the user does, offline included:
 - **Postgres functions (RPCs)** for multi-step social actions that must be atomic: accepting a friend request, copying a friend's plan, accepting a gym-buddy invite.
 - **Storage**: private `session-photos` and `avatars` buckets.
 - **Auth**: sign-up, sign-in, JWTs.
-- **Database webhooks**: notify NestJS when likes, comments, friend requests or buddy invites are created.
+- **Push trigger**: an `after insert` trigger on `notifications` posts to NestJS with `pg_net`, using the URL and secret stored in Vault (`api.md` §6.2).
 
 ### 4.4 NestJS API
 
@@ -279,9 +281,9 @@ Pure function in `packages/shared`:
 
 - **PowerSync hosting cost/limits**: start on the hosted free tier or self-host the open edition; review when the test group grows.
 - **wger data quality**: some exercises lack images or muscles. Users can edit muscles on their own variations; we may curate a starter set.
-- **Body map art**: need a front/back SVG with separable muscle regions (to make or license during design).
+- **Body map art**: v1 uses simple hand-drawn front/back SVG regions (`components/BodyMap.tsx`); replace with proper artwork when design has it.
 - **Known limitation (v1): "last write wins" means last upload wins.** The server sets `updated_at` when a change arrives, which avoids phone clock drift. The cost: if an older offline edit uploads after a newer edit of the same row from another device, the older edit wins. Accepted for v1, because data is mostly single-user and every set is its own row, so it takes the same set edited on two devices.
-- **Push notification permissions** on iOS: ask at a meaningful moment (first friend added), not on first launch.
+- **Push notification permissions**: the app asks only when the user taps Turn on in Settings, never on first launch.
 
 ## 11. Related documents
 
