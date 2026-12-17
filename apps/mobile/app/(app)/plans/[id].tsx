@@ -37,6 +37,7 @@ import {
 import { useProfile, useUserId } from '@/features/auth/AuthProvider';
 import { useMuscleGroups } from '@/features/library/queries';
 import { ensureReminderPermission } from '@/features/reminders/reminders';
+import { PlanSharing } from '@/features/social/PlanSharing';
 import { space } from '@/theme/tokens';
 
 interface PlanDetail {
@@ -47,6 +48,8 @@ interface PlanDetail {
   reminder_enabled: number;
   reminder_time: string | null;
   archived_at: string | null;
+  visibility: 'private' | 'friends';
+  copied_from_user_id: string | null;
 }
 
 interface EntryItem {
@@ -318,6 +321,12 @@ export default function PlanEditor() {
       </Section>
       {error ? <Text tone="danger">{error}</Text> : null}
       {dirty ? <Button label="Save changes" onPress={save} /> : null}
+
+      <PlanSharing
+        planId={id}
+        visibility={plan.visibility === 'friends' ? 'friends' : 'private'}
+        copiedFromUserId={plan.copied_from_user_id}
+      />
 
       <Section title="Plan">
         {entries.length > 0 && !plan.archived_at ? (

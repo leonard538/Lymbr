@@ -4,6 +4,7 @@ import { useQuery } from '@powersync/react-native';
 import { connector, db } from '@/db/database';
 import type { ProfileRow } from '@/db/schema';
 import { supabase } from '@/lib/supabase';
+import { unregisterPush } from '@/features/notifications/push';
 
 interface AuthState {
   session: Session | null;
@@ -70,6 +71,7 @@ export function useProfile(): { profile: Profile | null; isLoading: boolean } {
 
 /** Signs out and clears this phone's copy of the data. */
 export async function signOut() {
+  await unregisterPush();
   await db.disconnectAndClear();
   await supabase.auth.signOut();
 }

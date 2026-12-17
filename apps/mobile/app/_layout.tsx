@@ -8,10 +8,12 @@ import { PowerSyncContext } from '@powersync/react-native';
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { View } from 'react-native';
+import { Linking, Platform, View } from 'react-native';
 import { Button, Loading, Text } from '@/components/ui';
 import { db } from '@/db/database';
+import { appVersion, useUpdateRequired } from '@/features/app/minVersion';
 import { AuthProvider, signOut, useAuth, useProfile } from '@/features/auth/AuthProvider';
+import { usePush } from '@/features/notifications/push';
 import { usePhotoUploader } from '@/features/photos/photos';
 import { useReminderScheduler } from '@/features/reminders/reminders';
 import { ThemeProvider, useTheme } from '@/theme/theme';
@@ -42,8 +44,35 @@ function Gate() {
   const onboarded = !!profile?.onboarded_at;
   usePhotoUploader(signedIn);
   useReminderScheduler(signedIn);
+  usePush(signedIn && onboarded ? session.user.id : null);
+  const updateRequired = useUpdateRequired();
 
   if (loading) return <Loading />;
+
+  if (updateRequired) {
+    return (
+      <View
+        style={{ flex: 1, justifyContent: 'center', padding: gutter, backgroundColor: colors.bg }}
+      >
+        <Text variant="h2">Update Lymbr</Text>
+        <Text tone="ink2" style={{ marginTop: space.s }}>
+          This version ({appVersion}) is too old to sync safely. Update to keep logging; your data
+          is kept.
+        </Text>
+        <Button
+          label="Update"
+          style={{ marginTop: space.l }}
+          onPress={() =>
+            Linking.openURL(
+              Platform.OS === 'ios'
+                ? 'https://apps.apple.com/search?term=lymbr'
+                : 'market://details?id=app.lymbr',
+            )
+          }
+        />
+      </View>
+    );
+  }
 
   // Signed in but the profile hasn't synced down yet (first launch).
   if (signedIn && !profile) {

@@ -1,12 +1,24 @@
-// Settings (FR-003, FR-004, FR-006): units, week start, weekly goal,
-// username, changes that couldn't sync, sign out, delete account.
+// Settings (FR-003, FR-004, FR-006, design.md 8.16): units, week start,
+// weekly goal, streak visibility, volume guide, notifications, gyms, data
+// export, changes that couldn't sync, sign out, delete account.
 import { useState } from 'react';
 import { Alert, Linking, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useQuery } from '@powersync/react-native';
-import { orderedWeekdays, usernameSchema, weekdayName, firstError } from '@lymbr/shared';
+import {
+  DEFAULT_GUIDE,
+  firstError,
+  orderedWeekdays,
+  usernameSchema,
+  volumeGuideSchema,
+  weekdayName,
+} from '@lymbr/shared';
 import { Button, Field, Row, Screen, Section, Segmented, Text } from '@/components/ui';
 import { Sheet } from '@/components/Sheet';
-import { updateProfile } from '@/db/actions';
+import { today, updateProfile } from '@/db/actions';
+import { setWeeklyGoal, updatePreferences } from '@/db/wellness';
+import { exportCsv, exportJson } from '@/features/export/export';
+import { registerForPush } from '@/features/notifications/push';
 import { db } from '@/db/database';
 import { signOut, useAuth, useProfile, useUserId } from '@/features/auth/AuthProvider';
 import { retryFailedPhotos } from '@/features/photos/photos';
@@ -32,6 +44,11 @@ export default function Settings() {
   const [usernameSaved, setUsernameSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [guide, setGuide] = useState<{ min: string; max: string } | null>(null);
+  const [guideError, setGuideError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<'csv' | 'json' | null>(null);
+  const [pushStatus, setPushStatus] = useState<string | null>(null);
+  const router = useRouter();
 
   const { data: failed } = useQuery<FailedRow>(
     'SELECT * FROM failed_uploads ORDER BY created_at DESC',
@@ -42,6 +59,48 @@ export default function Settings() {
 
   if (!profile) return null;
   const currentUsername = username ?? profile.username ?? '';
+  const date = today(profile.timezone ?? 'UTC');
+  const weekStart = profile.week_start ?? 1;
+  const notify = parseSettings(profile.notification_settings);
+  const guideMin = profile.volume_guide_min ?? DEFAULT_GUIDE.min;
+  const guideMax = profile.volume_guide_max ?? DEFAULT_GUIDE.max;
+  const guideText = guide ?? { min: String(guideMin), max: String(guideMax) };
+
+  function changeGoal(goal: number | null) {
+    void setWeeklyGoal(userId, goal, date, weekStart);
+  }
+
+  function toggleNotification(key: NotificationKey, on: boolean) {
+    void updatePreferences(userId, {
+      notification_settings: JSON.stringify({ ...notify, [key]: on }),
+    });
+  }
+
+  async function saveGuide() {
+    const parsed = volumeGuideSchema.safeParse({
+      min: Number(guideText.min),
+      max: Number(guideText.max),
+    });
+    if (!parsed.success) return setGuideError(firstError(parsed.error));
+    await updatePreferences(userId, {
+      volume_guide_min: parsed.data.min,
+      volume_guide_max: parsed.data.max,
+    });
+    setGuide(null);
+    setGuideError(null);
+  }
+
+  async function runExport(kind: 'csv' | 'json') {
+    setExporting(kind);
+    try {
+      if (kind === 'csv') await exportCsv(date);
+      else await exportJson(userId, date);
+    } catch (e) {
+      Alert.alert('Export failed', e instanceof Error ? e.message : 'Try again.');
+    } finally {
+      setExporting(null);
+    }
+  }
 
   async function saveUsername() {
     const parsed = usernameSchema.safeParse(currentUsername);
@@ -131,20 +190,143 @@ export default function Settings() {
             variant="secondary"
             label="−"
             accessibilityLabel="Fewer sessions"
-            onPress={() =>
-              updateProfile(userId, { weekly_goal: Math.max(1, (profile.weekly_goal ?? 3) - 1) })
-            }
+            onPress={() => changeGoal(Math.max(1, (profile.weekly_goal ?? 3) - 1))}
           />
           <Text variant="numL">{profile.weekly_goal ?? '—'}</Text>
           <Button
             variant="secondary"
             label="+"
             accessibilityLabel="More sessions"
-            onPress={() =>
-              updateProfile(userId, { weekly_goal: Math.min(14, (profile.weekly_goal ?? 2) + 1) })
-            }
+            onPress={() => changeGoal(Math.min(14, (profile.weekly_goal ?? 2) + 1))}
           />
           <Text tone="ink2">sessions a week</Text>
+        </View>
+        <Text variant="small" tone="ink2" style={{ marginTop: space.s }}>
+          A change counts from this week. Past weeks keep the goal they had.
+        </Text>
+        {profile.weekly_goal !== null ? (
+          <Button variant="text" label="No goal" onPress={() => changeGoal(null)} />
+        ) : null}
+      </Section>
+
+      <Section title="Streak">
+        <Segmented
+          options={[
+            { value: 'private', label: 'Only me' },
+            { value: 'friends', label: 'Friends' },
+          ]}
+          value={profile.streak_visibility === 'friends' ? 'friends' : 'private'}
+          onChange={(v) => void updatePreferences(userId, { streak_visibility: v })}
+          accessibilityLabel="Who sees your streak"
+        />
+        <Text variant="small" tone="ink2" style={{ marginTop: space.s }}>
+          {profile.current_streak_weeks
+            ? `${profile.current_streak_weeks} weeks in a row now · best ${profile.best_streak_weeks ?? 0}.`
+            : 'Meet your weekly goal to start a streak.'}{' '}
+          With Friends, they see your streak and milestones.
+        </Text>
+      </Section>
+
+      <Section title="Volume guide">
+        <Text variant="small" tone="ink2" style={{ marginBottom: space.s }}>
+          Working sets per muscle per week. Used for the heatmap colours.
+        </Text>
+        <View style={{ flexDirection: 'row', gap: space.m, alignItems: 'flex-end' }}>
+          <Field
+            label="From"
+            value={guideText.min}
+            onChangeText={(v) => {
+              setGuide({ ...guideText, min: v });
+              setGuideError(null);
+            }}
+            keyboardType="number-pad"
+            mono
+            style={{ flex: 1 }}
+          />
+          <Field
+            label="To"
+            value={guideText.max}
+            onChangeText={(v) => {
+              setGuide({ ...guideText, max: v });
+              setGuideError(null);
+            }}
+            keyboardType="number-pad"
+            mono
+            style={{ flex: 1 }}
+          />
+        </View>
+        {guideError ? (
+          <Text tone="danger" style={{ marginBottom: space.s }}>
+            {guideError}
+          </Text>
+        ) : null}
+        {guide ? <Button variant="secondary" label="Save guide" onPress={saveGuide} /> : null}
+      </Section>
+
+      <Section title="Notifications">
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
+          <Text variant="small" tone="ink2" style={{ flex: 1 }}>
+            {pushStatus ?? 'Push notifications on this phone for the events below.'}
+          </Text>
+          <Button
+            variant="text"
+            label="Turn on"
+            onPress={async () =>
+              setPushStatus((await registerForPush(userId, true)) ?? 'Push is on for this phone.')
+            }
+          />
+        </View>
+        {NOTIFICATION_KEYS.map(([key, label]) => (
+          <Row
+            key={key}
+            title={label}
+            right={
+              <Segmented
+                options={[
+                  { value: 'off', label: 'Off' },
+                  { value: 'on', label: 'On' },
+                ]}
+                value={notify[key] === false ? 'off' : 'on'}
+                onChange={(v) => toggleNotification(key, v === 'on')}
+                accessibilityLabel={`${label} notifications`}
+              />
+            }
+          />
+        ))}
+      </Section>
+
+      <Section title="Places and body">
+        <Row
+          title="Gyms"
+          detail="Equipment at each place you train"
+          onPress={() => router.push('/gyms')}
+        />
+        <Row
+          title="Body"
+          detail="Weight, height and nutrition"
+          onPress={() => router.push('/body')}
+        />
+      </Section>
+
+      <Section title="Your data">
+        <Text variant="small" tone="ink2" style={{ marginBottom: space.s }}>
+          Every set as a spreadsheet, or everything you’ve logged as JSON.
+        </Text>
+        <View style={{ flexDirection: 'row', gap: space.m }}>
+          <Button
+            variant="secondary"
+            label="Export CSV"
+            onPress={() => runExport('csv')}
+            loading={exporting === 'csv'}
+            style={{ flex: 1 }}
+          />
+          <Button
+            variant="secondary"
+            label="Export JSON"
+            onPress={() => runExport('json')}
+            loading={exporting === 'json'}
+            style={{ flex: 1 }}
+          />
         </View>
       </Section>
 
@@ -218,6 +400,25 @@ export default function Settings() {
       />
     </Screen>
   );
+}
+
+type NotificationKey = 'like' | 'comment' | 'friend_request' | 'plan_shared' | 'buddy';
+
+const NOTIFICATION_KEYS: [NotificationKey, string][] = [
+  ['like', 'Likes'],
+  ['comment', 'Comments'],
+  ['friend_request', 'Friend requests'],
+  ['plan_shared', 'Shared plans'],
+  ['buddy', 'Training buddies'],
+];
+
+/** A missing key counts as on (api.md 6). */
+function parseSettings(json: string | null): Partial<Record<string, boolean>> {
+  try {
+    return json ? (JSON.parse(json) as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
 }
 
 /** Re-enter the password, then the API deletes everything (FR-006, api.md). */
