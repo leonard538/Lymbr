@@ -42,7 +42,9 @@
           "microphonePermission": false
         }
       ],
-      ["expo-notifications", {}]
+      ["expo-notifications", {}],
+      "expo-sharing",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true

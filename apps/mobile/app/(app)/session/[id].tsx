@@ -2,11 +2,13 @@
 // once and only touches this session, never the plan (FR-031).
 import { useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@powersync/react-native';
 import {
   firstError,
   formatShortDate,
+  isAvailable,
   formatTarget,
   localTime,
   parseNumberInput,
@@ -31,6 +33,7 @@ import {
   updateEntryNotes,
   updateSet,
 } from '@/db/actions';
+import { setSessionGym } from '@/db/gyms';
 import { useProfile, useUserId } from '@/features/auth/AuthProvider';
 import { Keypad, type KeypadField, type KeypadValues } from '@/features/session/Keypad';
 import {
@@ -43,7 +46,15 @@ import {
   type SetExtras,
   type StoredSet,
 } from '@/features/session/editor';
-import { formatReps, formatWeightOf, setTypeLetter, setTypeNames } from '@/features/session/format';
+import {
+  formatReps,
+  formatSet,
+  formatSetSummary,
+  formatWeightOf,
+  setTypeLetter,
+  setTypeNames,
+  type SetSummaryRow,
+} from '@/features/session/format';
 import { SyncLine } from '@/features/sync/SyncLine';
 import { useTheme } from '@/theme/theme';
 import { space } from '@/theme/tokens';
@@ -56,6 +67,15 @@ interface SessionView {
   started_at: string;
   local_date: string;
   timezone: string;
+  gym_id: string | null;
+  gym_name: string | null;
+  equipment_configured: number | null;
+}
+
+interface LastTimeRow extends SetSummaryRow {
+  variation_id: string;
+  local_date: string;
+  gym_name: string | null;
 }
 
 interface EntryView {
@@ -76,6 +96,7 @@ interface EntryView {
   target_reps_max: number | null;
   notes: string | null;
   last_unit: WeightUnit | null;
+  uses_bodyweight: number;
 }
 
 interface SetView extends StoredSet {
@@ -101,11 +122,15 @@ export default function SessionScreen() {
   const { colors } = useTheme();
 
   const { data: sessions, isLoading } = useQuery<SessionView>(
-    'SELECT id, status, plan_name_snapshot, started_at, local_date, timezone FROM sessions WHERE id = ? AND deleted_at IS NULL',
+    `SELECT s.id, s.status, s.plan_name_snapshot, s.started_at, s.local_date, s.timezone, s.gym_id,
+       g.name AS gym_name, g.equipment_configured
+     FROM sessions s LEFT JOIN gyms g ON g.id = s.gym_id AND g.deleted_at IS NULL
+     WHERE s.id = ? AND s.deleted_at IS NULL`,
     [id],
   );
   const { data: entries } = useQuery<EntryView>(
     `SELECT se.*, v.name AS variation_name, e.name AS exercise_name, v.tracking_type, v.default_unit, v.is_unilateral,
+       v.uses_bodyweight,
        sv.name AS swapped_from_name,
        (SELECT s.weight_unit FROM sets s WHERE s.variation_id = se.variation_id AND s.deleted_at IS NULL
           AND s.weight_unit IS NOT NULL ORDER BY s.completed_at DESC LIMIT 1) AS last_unit
@@ -120,6 +145,44 @@ export default function SessionScreen() {
     'SELECT * FROM sets WHERE session_id = ? AND deleted_at IS NULL ORDER BY position, created_at',
     [id],
   );
+
+  // "Last time" (FR-040): the latest earlier finished session with this variation.
+  const { data: lastTime } = useQuery<LastTimeRow>(
+    `SELECT s.variation_id, ss.local_date, g.name AS gym_name, s.set_type, s.weight_value, s.weight_unit, s.reps,
+       s.reps_left, s.reps_right, s.duration_seconds, s.distance_m
+     FROM sets s
+     JOIN sessions ss ON ss.id = s.session_id
+     LEFT JOIN gyms g ON g.id = ss.gym_id
+     WHERE s.deleted_at IS NULL
+       AND s.variation_id IN (SELECT variation_id FROM session_entries WHERE session_id = ?1 AND deleted_at IS NULL)
+       AND ss.id = (
+         SELECT ss2.id FROM sets s2 JOIN sessions ss2 ON ss2.id = s2.session_id
+         WHERE s2.variation_id = s.variation_id AND s2.deleted_at IS NULL AND ss2.deleted_at IS NULL
+           AND ss2.status = 'finished' AND ss2.id <> ?1
+           AND ss2.started_at < (SELECT started_at FROM sessions WHERE id = ?1)
+         ORDER BY ss2.started_at DESC LIMIT 1)
+     ORDER BY s.position, s.created_at`,
+    [id],
+  );
+  const { data: prSets } = useQuery<{ set_id: string }>(
+    `SELECT DISTINCT set_id FROM personal_records
+     WHERE session_id = ? AND improved = 1 AND deleted_at IS NULL AND set_id IS NOT NULL`,
+    [id],
+  );
+  const gymId = sessions[0]?.gym_id ?? '';
+  const { data: gymEquipment } = useQuery<{ equipment_id: string }>(
+    'SELECT equipment_id FROM gym_equipment WHERE gym_id = ? AND deleted_at IS NULL',
+    [gymId],
+  );
+  const { data: entryEquipment } = useQuery<{ variation_id: string; equipment_id: string }>(
+    `SELECT variation_id, equipment_id FROM variation_equipment WHERE deleted_at IS NULL
+     AND variation_id IN (SELECT variation_id FROM session_entries WHERE session_id = ? AND deleted_at IS NULL)`,
+    [id],
+  );
+  const { data: gyms } = useQuery<{ id: string; name: string }>(
+    'SELECT id, name FROM gyms WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE',
+  );
+  const [gymSheet, setGymSheet] = useState(false);
 
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [details, setDetails] = useState<{
@@ -148,6 +211,24 @@ export default function SessionScreen() {
     );
 
   const setsFor = (entryId: string) => sets.filter((s) => s.session_entry_id === entryId);
+  const lastFor = (variationId: string) => lastTime.filter((r) => r.variation_id === variationId);
+  const prSetIds = new Set(prSets.map((p) => p.set_id));
+  const gym = session.gym_id
+    ? {
+        configured: !!session.equipment_configured,
+        equipmentIds: new Set(gymEquipment.map((g) => g.equipment_id)),
+      }
+    : null;
+  const availableHere = (entry: EntryView) =>
+    isAvailable(
+      {
+        equipmentIds: entryEquipment
+          .filter((e) => e.variation_id === entry.variation_id)
+          .map((e) => e.equipment_id),
+        usesBodyweight: !!entry.uses_bodyweight,
+      },
+      gym,
+    );
   const back = encodeURIComponent(`/session/${id}`);
   const finished = session.status === 'finished';
 
@@ -188,8 +269,11 @@ export default function SessionScreen() {
     const result = toSetValues(editor.entry.tracking_type, editor.values, editor.extras);
     if (!result.ok) return setEditor({ ...editor, error: result.error });
     try {
-      if (editor.setId) await updateSet(userId, editor.setId, result.values);
-      else await addSet(userId, editor.entry.id, result.values);
+      const celebrations = editor.setId
+        ? await updateSet(userId, editor.setId, result.values)
+        : (await addSet(userId, editor.entry.id, result.values)).celebrations;
+      // A new best: light haptic; the row shows a PR tag (design.md 8.2).
+      if (celebrations.length > 0) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (e) {
       return setEditor({
         ...editor,
@@ -295,6 +379,15 @@ export default function SessionScreen() {
               : `Since ${localTime(started, session.timezone)}`}
             {finished ? ` · ${localTime(started, session.timezone)}` : ''}
           </Text>
+          <Text
+            variant="small"
+            tone="ink2"
+            onPress={() => setGymSheet(true)}
+            accessibilityRole="button"
+            accessibilityHint="Change the gym"
+          >
+            {session.gym_name ?? 'No gym'}
+          </Text>
           <SyncLine />
         </View>
       }
@@ -352,7 +445,20 @@ export default function SessionScreen() {
                 {entry.swapped_from_name ? (
                   <Tag label={`Swapped from ${entry.swapped_from_name}`} />
                 ) : null}
+                {!skipped && !availableHere(entry) ? (
+                  <Tag label="Not at this gym" kind="warn" />
+                ) : null}
               </View>
+              {!skipped && lastFor(entry.variation_id).length > 0 ? (
+                <Text variant="small" tone="ink2">
+                  Last time {formatShortDate(lastFor(entry.variation_id)[0]!.local_date)}
+                  {lastFor(entry.variation_id)[0]!.gym_name
+                    ? ` · ${lastFor(entry.variation_id)[0]!.gym_name}`
+                    : ''}
+                  {' · '}
+                  {formatSetSummary(lastFor(entry.variation_id))}
+                </Text>
+              ) : null}
               {!skipped && target ? (
                 <Text variant="small" tone="ink2">
                   Target {target}
@@ -377,6 +483,9 @@ export default function SessionScreen() {
                     <Text variant="label" tone="ink2" style={styles.setCol}>
                       Set
                     </Text>
+                    <Text variant="label" tone="ink2" style={styles.prevCol}>
+                      Previous
+                    </Text>
                     {fields.map((f) => (
                       <Text key={f} variant="label" tone="ink2" style={styles.valueCol}>
                         {
@@ -399,8 +508,23 @@ export default function SessionScreen() {
                     .slice(0, i + 1)
                     .filter((x) => x.set_type !== 'warmup').length;
                   const label = setTypeLetter[s.set_type] || String(working);
+                  const previous = lastFor(entry.variation_id)[i];
+                  const pr = prSetIds.has(s.id);
                   return (
-                    <View key={s.id} style={[styles.tableRow, { borderBottomColor: colors.rule }]}>
+                    <View
+                      key={s.id}
+                      style={[
+                        styles.tableRow,
+                        { borderBottomColor: colors.rule },
+                        pr
+                          ? {
+                              backgroundColor: colors.accentWash,
+                              borderLeftWidth: 3,
+                              borderLeftColor: colors.accent,
+                            }
+                          : null,
+                      ]}
+                    >
                       <Pressable
                         style={styles.setCol}
                         onPress={() =>
@@ -419,7 +543,11 @@ export default function SessionScreen() {
                         accessibilityLabel={`Set ${label}, ${setTypeNames[s.set_type]}. Open details`}
                       >
                         <Text variant="numM">{label}</Text>
+                        {pr ? <Tag label="PR" kind="accent" /> : null}
                       </Pressable>
+                      <Text variant="numS" tone="ink3" style={styles.prevCol} numberOfLines={1}>
+                        {previous ? formatSet(previous) : ''}
+                      </Text>
                       {fields.map((f) => (
                         <Pressable
                           key={f}
@@ -657,6 +785,30 @@ export default function SessionScreen() {
         ) : null}
       </Sheet>
 
+      <Sheet visible={gymSheet} title="Gym" onClose={() => setGymSheet(false)}>
+        <View>
+          {[{ id: '', name: 'No gym' }, ...gyms].map((g) => (
+            <Button
+              key={g.id || 'none'}
+              variant="text"
+              label={(session.gym_id ?? '') === g.id ? `${g.name} (current)` : g.name}
+              onPress={async () => {
+                await setSessionGym(id, g.id || null);
+                setGymSheet(false);
+              }}
+            />
+          ))}
+          <Button
+            variant="text"
+            label="Manage gyms"
+            onPress={() => {
+              setGymSheet(false);
+              router.push('/gyms');
+            }}
+          />
+        </View>
+      </Sheet>
+
       <Sheet
         visible={dateSheet !== null}
         title="Date and start time"
@@ -708,7 +860,8 @@ const styles = StyleSheet.create({
     minHeight: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  setCol: { width: 48, minHeight: 52, justifyContent: 'center' },
+  setCol: { width: 48, minHeight: 52, justifyContent: 'center', paddingLeft: space.xs },
+  prevCol: { flex: 1.2, paddingRight: space.s },
   valueCol: {
     flex: 1,
     minHeight: 52,

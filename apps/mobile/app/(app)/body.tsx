@@ -1,8 +1,8 @@
-// Body metrics (US4, FR-110): log weight and height on any date, see the
-// trend by week, month, year or all time. Always private.
+// Body (US4, FR-110–111): weight and height on any date, a daily nutrition
+// log, and their trends. Always private.
 import { useState } from 'react';
-import { Alert, View, useWindowDimensions } from 'react-native';
-import Svg, { Circle, Line, Polyline } from 'react-native-svg';
+import { Alert, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useQuery } from '@powersync/react-native';
 import {
   bodyMetricInputSchema,
@@ -11,16 +11,19 @@ import {
   formatNumber,
   formatShortDate,
   fromKg,
+  isValidLocalDate,
+  nutritionInputSchema,
   parseNumberInput,
+  rangeStart,
   seriesChange,
   type BodyRange,
-  type BodyWeightPoint,
 } from '@lymbr/shared';
+import { LineChart } from '@/components/LineChart';
 import { Button, Empty, Field, Row, Screen, Section, Segmented, Text } from '@/components/ui';
 import { addBodyMetric, deleteBodyMetric, today } from '@/db/actions';
+import { deleteNutrition, saveNutrition } from '@/db/wellness';
 import { useProfile, useUserId } from '@/features/auth/AuthProvider';
-import { useTheme } from '@/theme/theme';
-import { gutter, space } from '@/theme/tokens';
+import { space } from '@/theme/tokens';
 
 interface MetricRow {
   id: string;
@@ -32,6 +35,16 @@ interface MetricRow {
   created_at: string;
 }
 
+interface NutritionRow {
+  id: string;
+  log_date: string;
+  calories: number | null;
+  protein_g: number | null;
+  carbs_g: number | null;
+  fat_g: number | null;
+  note: string | null;
+}
+
 const RANGES: { value: BodyRange; label: string }[] = [
   { value: 'week', label: 'Week' },
   { value: 'month', label: 'Month' },
@@ -39,12 +52,50 @@ const RANGES: { value: BodyRange; label: string }[] = [
   { value: 'all', label: 'All' },
 ];
 
+type Tab = 'weight' | 'nutrition';
+
 export default function Body() {
+  const router = useRouter();
+  const { profile } = useProfile();
+  const [tab, setTab] = useState<Tab>('weight');
+  const tz = profile?.timezone ?? 'UTC';
+  const now = today(tz);
+  return (
+    <Screen
+      title="Body"
+      subtitle={
+        <Text variant="small" tone="ink2">
+          Only you can see this.
+        </Text>
+      }
+    >
+      <View style={{ marginTop: space.l }}>
+        <Segmented
+          options={[
+            { value: 'weight', label: 'Weight' },
+            { value: 'nutrition', label: 'Nutrition' },
+          ]}
+          value={tab}
+          onChange={setTab}
+          accessibilityLabel="Body section"
+        />
+      </View>
+      {tab === 'weight' ? <Weight now={now} /> : <Nutrition now={now} />}
+      <Section title="Recovery">
+        <Row
+          title="Muscles and recovery"
+          detail="Sets this week, recovery, soreness and readiness"
+          onPress={() => router.push('/muscles')}
+        />
+      </Section>
+    </Screen>
+  );
+}
+
+function Weight({ now }: { now: string }) {
   const userId = useUserId();
   const { profile } = useProfile();
-  const tz = profile?.timezone ?? 'UTC';
   const unit = profile?.display_unit ?? 'kg';
-  const now = today(tz);
   const [range, setRange] = useState<BodyRange>('month');
   const [date, setDate] = useState(now);
   const [weight, setWeight] = useState('');
@@ -87,14 +138,7 @@ export default function Body() {
   }
 
   return (
-    <Screen
-      title="Body"
-      subtitle={
-        <Text variant="small" tone="ink2">
-          Only you can see this.
-        </Text>
-      }
-    >
+    <>
       <View style={{ marginTop: space.l, flexDirection: 'row', gap: space.xl }}>
         <View>
           <Text variant="label" tone="ink2">
@@ -125,7 +169,24 @@ export default function Body() {
           <Empty text="No weight logged in this range." />
         ) : (
           <>
-            <Chart points={series} />
+            <LineChart
+              series={[
+                {
+                  key: 'weight',
+                  label: 'Weight',
+                  points: series.map((p) => ({
+                    ...p,
+                    detail: `${formatNumber(p.value, 1)} ${unit}`,
+                  })),
+                },
+              ]}
+              labels={false}
+              height={160}
+              accessibilityLabel={`Body weight from ${formatNumber(series[0]!.value, 1)} to ${formatNumber(
+                series[series.length - 1]!.value,
+                1,
+              )} ${unit}`}
+            />
             <Text variant="small" tone="ink2">
               {series.length} {series.length === 1 ? 'entry' : 'entries'}
               {change !== null
@@ -136,7 +197,7 @@ export default function Body() {
         )}
       </Section>
 
-      <Section title="Log">
+      <Section title="Log weight">
         <Field
           label="Date (YYYY-MM-DD)"
           value={date}
@@ -218,58 +279,226 @@ export default function Body() {
           />
         ))}
       </Section>
-    </Screen>
+    </>
   );
 }
 
-/** A plain line chart: thin ink line, accent dot on the latest point. */
-function Chart({ points }: { points: BodyWeightPoint[] }) {
-  const { colors } = useTheme();
-  const { width: windowWidth } = useWindowDimensions();
-  const width = windowWidth - gutter * 2;
-  const height = 160;
-  const pad = 8;
-  const values = points.map((p) => p.value);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const spread = max - min || 1;
-  const x = (i: number) =>
-    points.length === 1 ? width / 2 : pad + (i * (width - pad * 2)) / (points.length - 1);
-  const y = (v: number) => pad + (1 - (v - min) / spread) * (height - pad * 2);
-  const last = points[points.length - 1]!;
+const numText = (n: number | null) => (n === null ? '' : formatNumber(n, 1));
+
+function Nutrition({ now }: { now: string }) {
+  const userId = useUserId();
+  const [range, setRange] = useState<BodyRange>('month');
+  const [date, setDate] = useState(now);
+  const [calories, setCalories] = useState('');
+  const [protein, setProtein] = useState('');
+  const [carbs, setCarbs] = useState('');
+  const [fat, setFat] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const { data: rows } = useQuery<NutritionRow>(
+    `SELECT id, log_date, calories, protein_g, carbs_g, fat_g, note FROM nutrition_logs
+     WHERE deleted_at IS NULL ORDER BY log_date DESC`,
+  );
+  const existing = rows.find((r) => r.log_date === date.trim());
+
+  // Picking a valid date fills the form with that day's log, if any
+  // (adjusting state during render, not in an effect).
+  const formKey = isValidLocalDate(date.trim()) ? `${date.trim()}|${existing?.id ?? ''}` : null;
+  const [filledFor, setFilledFor] = useState<string | null>(null);
+  if (formKey !== null && formKey !== filledFor) {
+    setFilledFor(formKey);
+    setCalories(existing?.calories != null ? String(existing.calories) : '');
+    setProtein(numText(existing?.protein_g ?? null));
+    setCarbs(numText(existing?.carbs_g ?? null));
+    setFat(numText(existing?.fat_g ?? null));
+    setNote(existing?.note ?? '');
+    setSaved(false);
+  }
+
+  const start = rangeStart(range, now);
+  const inRange = rows.filter((r) => (start === null || r.log_date >= start) && r.log_date <= now);
+  const caloriePoints = inRange
+    .filter((r) => r.calories !== null)
+    .map((r) => ({
+      date: r.log_date,
+      value: r.calories!,
+      detail: `${formatNumber(r.calories!, 0)} kcal`,
+    }))
+    .reverse();
+  const proteinPoints = inRange
+    .filter((r) => r.protein_g !== null)
+    .map((r) => ({
+      date: r.log_date,
+      value: r.protein_g!,
+      detail: `${formatNumber(r.protein_g!, 0)} g protein`,
+    }))
+    .reverse();
+  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+  const avgCalories = avg(caloriePoints.map((p) => p.value));
+  const avgProtein = avg(proteinPoints.map((p) => p.value));
+
+  async function save() {
+    const parsed = nutritionInputSchema.safeParse({
+      logDate: date.trim(),
+      calories: parseNumberInput(calories),
+      proteinG: parseNumberInput(protein),
+      carbsG: parseNumberInput(carbs),
+      fatG: parseNumberInput(fat),
+      note: note.trim() || null,
+    });
+    if (!parsed.success) return setError(firstError(parsed.error));
+    if (parsed.data.logDate > now) return setError('The date can’t be in the future.');
+    await saveNutrition(userId, parsed.data);
+    setError(null);
+    setSaved(true);
+  }
+
+  const field = (label: string, value: string, set: (v: string) => void, placeholder: string) => (
+    <Field
+      label={label}
+      value={value}
+      onChangeText={(v) => {
+        set(v);
+        setError(null);
+        setSaved(false);
+      }}
+      keyboardType={label === 'Calories' ? 'number-pad' : 'decimal-pad'}
+      mono
+      placeholder={placeholder}
+      style={{ flex: 1 }}
+    />
+  );
+
   return (
-    <View
-      accessible
-      accessibilityLabel={`Body weight from ${formatNumber(points[0]!.value, 1)} to ${formatNumber(last.value, 1)}`}
-      style={{ marginVertical: space.m }}
-    >
-      <Svg width={width} height={height}>
-        <Line
-          x1={0}
-          y1={height - 1}
-          x2={width}
-          y2={height - 1}
-          stroke={colors.rule}
-          strokeWidth={1}
+    <>
+      <View style={{ marginTop: space.l, flexDirection: 'row', gap: space.xl }}>
+        <View>
+          <Text variant="label" tone="ink2">
+            Avg calories
+          </Text>
+          <Text variant="numL">{avgCalories !== null ? formatNumber(avgCalories, 0) : '—'}</Text>
+        </View>
+        <View>
+          <Text variant="label" tone="ink2">
+            Avg protein
+          </Text>
+          <Text variant="numL">
+            {avgProtein !== null ? `${formatNumber(avgProtein, 0)} g` : '—'}
+          </Text>
+        </View>
+      </View>
+
+      <Section title="Trend">
+        <Segmented
+          options={RANGES}
+          value={range}
+          onChange={setRange}
+          accessibilityLabel="Trend range"
         />
-        {points.length > 1 ? (
-          <Polyline
-            points={points.map((p, i) => `${x(i)},${y(p.value)}`).join(' ')}
-            fill="none"
-            stroke={colors.ink}
-            strokeWidth={1.5}
+        {caloriePoints.length === 0 && proteinPoints.length === 0 ? (
+          <Empty text="Nothing logged in this range." />
+        ) : null}
+        {caloriePoints.length > 0 ? (
+          <LineChart
+            series={[{ key: 'kcal', label: 'Calories', points: caloriePoints }]}
+            labels={false}
+            height={130}
+            format={(v) => formatNumber(v, 0)}
+            accessibilityLabel={`Calories, average ${formatNumber(avgCalories ?? 0, 0)} a day`}
           />
         ) : null}
-        <Circle cx={x(points.length - 1)} cy={y(last.value)} r={4} fill={colors.accent} />
-      </Svg>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text variant="numS" tone="ink3">
-          {formatNumber(min, 1)}–{formatNumber(max, 1)}
-        </Text>
-        <Text variant="numS" tone="ink3">
-          {formatShortDate(points[0]!.date)} → {formatShortDate(last.date)}
-        </Text>
-      </View>
-    </View>
+        {proteinPoints.length > 0 ? (
+          <>
+            <Text variant="label" tone="ink2" style={{ marginTop: space.s }}>
+              Protein (g)
+            </Text>
+            <LineChart
+              series={[{ key: 'protein', label: 'Protein', points: proteinPoints }]}
+              labels={false}
+              height={110}
+              format={(v) => formatNumber(v, 0)}
+              accessibilityLabel={`Protein, average ${formatNumber(avgProtein ?? 0, 0)} grams a day`}
+            />
+          </>
+        ) : null}
+      </Section>
+
+      <Section title={existing ? 'Edit day' : 'Log a day'}>
+        <Field
+          label="Date (YYYY-MM-DD)"
+          value={date}
+          onChangeText={(v) => {
+            setDate(v);
+            setError(null);
+          }}
+          mono
+        />
+        <View style={{ flexDirection: 'row', gap: space.m }}>
+          {field('Calories', calories, setCalories, '2450')}
+          {field('Protein (g)', protein, setProtein, '160')}
+        </View>
+        <View style={{ flexDirection: 'row', gap: space.m }}>
+          {field('Carbs (g)', carbs, setCarbs, '250')}
+          {field('Fat (g)', fat, setFat, '80')}
+        </View>
+        <Field
+          label="Note"
+          value={note}
+          onChangeText={(v) => {
+            setNote(v);
+            setSaved(false);
+          }}
+          maxLength={500}
+          placeholder="Optional"
+        />
+        {error ? (
+          <Text tone="danger" style={{ marginBottom: space.m }}>
+            {error}
+          </Text>
+        ) : null}
+        <Button
+          label={saved ? 'Saved' : 'Save'}
+          onPress={save}
+          disabled={!isValidLocalDate(date.trim())}
+        />
+      </Section>
+
+      <Section title="History">
+        {rows.length === 0 ? <Empty text="Nothing logged yet. Every field is optional." /> : null}
+        {rows.slice(0, 60).map((r) => (
+          <Row
+            key={r.id}
+            title={formatShortDate(r.log_date)}
+            detail={
+              [
+                r.calories !== null ? `${formatNumber(r.calories, 0)} kcal` : null,
+                r.protein_g !== null ? `${formatNumber(r.protein_g, 0)} g protein` : null,
+                r.carbs_g !== null ? `${formatNumber(r.carbs_g, 0)} g carbs` : null,
+                r.fat_g !== null ? `${formatNumber(r.fat_g, 0)} g fat` : null,
+                r.note,
+              ]
+                .filter(Boolean)
+                .join(' · ') || undefined
+            }
+            onPress={() => setDate(r.log_date)}
+            right={
+              <Button
+                variant="destructive"
+                label="Delete"
+                accessibilityLabel={`Delete nutrition from ${formatShortDate(r.log_date)}`}
+                onPress={() =>
+                  Alert.alert('Delete this day’s log?', undefined, [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Delete', style: 'destructive', onPress: () => deleteNutrition(r.id) },
+                  ])
+                }
+              />
+            }
+          />
+        ))}
+      </Section>
+    </>
   );
 }

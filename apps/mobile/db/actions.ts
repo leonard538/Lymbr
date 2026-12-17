@@ -5,22 +5,28 @@ import type { Transaction } from '@powersync/react-native';
 import {
   addDays,
   bodyweightOn,
+  celebrationsForSet,
+  sessionBests,
   computeSetWeightKg,
   entriesFromPlan,
   entriesFromSession,
   localDate as toLocalDate,
+  planFromSession,
   swapEntry,
   toKg,
   zonedTimeToInstant,
   type MassUnit,
   type PlanChanges,
   type PlanEntryLike,
+  type PrRecord,
   type SessionEntrySeed,
   type SetType,
   type TrackingType,
   type WeightUnit,
 } from '@lymbr/shared';
 import { db, newId, nowIso } from './database';
+import { learnGymEquipment } from './gyms';
+import { rebuildSessionPRs, rebuildVariationPRs } from './prs';
 
 type Tx = Transaction;
 
@@ -533,9 +539,20 @@ export async function startSession(
   timezone: string,
   source: SessionSource,
   pastDate?: { localDate: string; startTime: string },
+  gym?: string | null,
 ) {
   return db.writeTransaction(async (tx) => {
     const id = newId();
+    // The last-used gym is the default (FR-082).
+    const gymId =
+      gym !== undefined
+        ? gym
+        : ((
+            await tx.getOptional<{ id: string }>(
+              `SELECT id FROM gyms WHERE deleted_at IS NULL
+               ORDER BY last_used_at IS NULL, last_used_at DESC, created_at DESC LIMIT 1`,
+            )
+          )?.id ?? null);
     const startedAt = pastDate
       ? zonedTimeToInstant(pastDate.localDate, pastDate.startTime, timezone)
       : new Date();
@@ -580,15 +597,16 @@ export async function startSession(
       );
     }
     await tx.execute(
-      `INSERT INTO sessions (id, owner_id, status, plan_id, plan_name_snapshot, source_session_id, started_at,
+      `INSERT INTO sessions (id, owner_id, status, plan_id, plan_name_snapshot, source_session_id, gym_id, started_at,
          local_date, timezone, visibility, hide_gym, deviated_from_plan, created_at, updated_at)
-       VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, 'private', 0, 0, ?, ?)`,
+       VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, 'private', 0, 0, ?, ?)`,
       [
         id,
         userId,
         planId,
         planName,
         source.kind === 'repeat' ? source.sessionId : null,
+        gymId,
         startedAt.toISOString(),
         toLocalDate(startedAt, timezone),
         timezone,
@@ -596,6 +614,7 @@ export async function startSession(
         nowIso(),
       ],
     );
+    if (gymId) await tx.execute('UPDATE gyms SET last_used_at = ? WHERE id = ?', [nowIso(), gymId]);
     await insertEntries(tx, userId, id, seeds);
     return id;
   });
@@ -676,12 +695,17 @@ export async function setEntrySkipped(entryId: string, skipped: boolean) {
 /** Removes an exercise from this session only (its sets go with it). */
 export async function removeSessionEntry(entryId: string) {
   await db.writeTransaction(async (tx) => {
-    const entry = await tx.get<{ session_id: string }>(
-      'SELECT session_id FROM session_entries WHERE id = ?',
+    const entry = await tx.get<{ session_id: string; owner_id: string }>(
+      'SELECT session_id, owner_id FROM session_entries WHERE id = ?',
+      [entryId],
+    );
+    const used = await tx.getAll<{ variation_id: string }>(
+      'SELECT DISTINCT variation_id FROM sets WHERE session_entry_id = ? AND deleted_at IS NULL',
       [entryId],
     );
     await softDelete(tx, 'sets', 'session_entry_id = ?', [entryId]);
     await softDelete(tx, 'session_entries', 'id = ?', [entryId]);
+    for (const u of used) await rebuildVariationPRs(tx, entry.owner_id, u.variation_id);
     await markDeviated(tx, entry.session_id);
   });
 }
@@ -763,8 +787,15 @@ async function weightFor(
   };
 }
 
-/** Saves a set immediately, offline included (US1 scenario 6). */
-export async function addSet(userId: string, entryId: string, v: SetValues) {
+/**
+ * Saves a set immediately, offline included (US1 scenario 6). Returns the
+ * records it set (to celebrate) after rebuilding the variation's PRs.
+ */
+export async function addSet(
+  userId: string,
+  entryId: string,
+  v: SetValues,
+): Promise<{ id: string; celebrations: PrRecord[] }> {
   return db.writeTransaction(async (tx) => {
     const entry = await tx.get<{ session_id: string; variation_id: string }>(
       'SELECT session_id, variation_id FROM session_entries WHERE id = ?',
@@ -812,12 +843,14 @@ export async function addSet(userId: string, entryId: string, v: SetValues) {
       "UPDATE session_entries SET status = 'done' WHERE id = ? AND status = 'pending'",
       [entryId],
     );
-    return id;
+    await learnGymEquipment(tx, userId, entry.session_id, entry.variation_id);
+    const records = await rebuildVariationPRs(tx, userId, entry.variation_id);
+    return { id, celebrations: celebrationsForSet(records, id) };
   });
 }
 
-export async function updateSet(userId: string, setId: string, v: SetValues) {
-  await db.writeTransaction(async (tx) => {
+export async function updateSet(userId: string, setId: string, v: SetValues): Promise<PrRecord[]> {
+  return db.writeTransaction(async (tx) => {
     const set = await tx.get<{ session_id: string; variation_id: string }>(
       'SELECT session_id, variation_id FROM sets WHERE id = ?',
       [setId],
@@ -849,16 +882,19 @@ export async function updateSet(userId: string, setId: string, v: SetValues) {
         setId,
       ],
     );
+    const records = await rebuildVariationPRs(tx, userId, set.variation_id);
+    return celebrationsForSet(records, setId);
   });
 }
 
 export async function deleteSet(setId: string) {
   await db.writeTransaction(async (tx) => {
-    const set = await tx.get<{ session_entry_id: string }>(
-      'SELECT session_entry_id FROM sets WHERE id = ?',
+    const set = await tx.get<{ session_entry_id: string; owner_id: string; variation_id: string }>(
+      'SELECT session_entry_id, owner_id, variation_id FROM sets WHERE id = ?',
       [setId],
     );
     await softDelete(tx, 'sets', 'id = ?', [setId]);
+    await rebuildVariationPRs(tx, set.owner_id, set.variation_id);
     await tx.execute(
       `UPDATE session_entries SET status = 'pending' WHERE id = ? AND status = 'done'
        AND NOT EXISTS (SELECT 1 FROM sets WHERE session_entry_id = ? AND deleted_at IS NULL)`,
@@ -867,23 +903,32 @@ export async function deleteSet(setId: string) {
   });
 }
 
+/** Finishes a session; session volume records are judged now (flows.md 5). */
 export async function finishSession(
   sessionId: string,
-  f: { notes: string | null; visibility: 'private' | 'friends' },
-) {
-  await db.execute(
-    `UPDATE sessions SET status = 'finished', ended_at = COALESCE(ended_at, ?), notes = ?, visibility = ? WHERE id = ?`,
-    [nowIso(), f.notes, f.visibility, sessionId],
-  );
+  f: { notes: string | null; visibility: 'private' | 'friends'; hideGym?: boolean },
+): Promise<PrRecord[]> {
+  return db.writeTransaction(async (tx) => {
+    await tx.execute(
+      `UPDATE sessions SET status = 'finished', ended_at = COALESCE(ended_at, ?), notes = ?, visibility = ?,
+         hide_gym = ? WHERE id = ?`,
+      [nowIso(), f.notes, f.visibility, bool(!!f.hideGym), sessionId],
+    );
+    const s = await tx.get<{ owner_id: string }>('SELECT owner_id FROM sessions WHERE id = ?', [
+      sessionId,
+    ]);
+    return sessionBests(await rebuildSessionPRs(tx, s.owner_id, sessionId), sessionId);
+  });
 }
 
 export async function updateSessionDetails(
   sessionId: string,
-  f: { notes: string | null; visibility: 'private' | 'friends' },
+  f: { notes: string | null; visibility: 'private' | 'friends'; hideGym?: boolean },
 ) {
-  await db.execute('UPDATE sessions SET notes = ?, visibility = ? WHERE id = ?', [
+  await db.execute('UPDATE sessions SET notes = ?, visibility = ?, hide_gym = ? WHERE id = ?', [
     f.notes,
     f.visibility,
+    bool(!!f.hideGym),
     sessionId,
   ]);
 }
@@ -896,8 +941,8 @@ export async function changeSessionDate(
   timezone: string,
 ) {
   await db.writeTransaction(async (tx) => {
-    const s = await tx.get<{ started_at: string; ended_at: string | null }>(
-      'SELECT started_at, ended_at FROM sessions WHERE id = ?',
+    const s = await tx.get<{ started_at: string; ended_at: string | null; owner_id: string }>(
+      'SELECT started_at, ended_at, owner_id FROM sessions WHERE id = ?',
       [sessionId],
     );
     const start = zonedTimeToInstant(localDate, startTime, timezone);
@@ -910,6 +955,7 @@ export async function changeSessionDate(
       'UPDATE sessions SET started_at = ?, ended_at = ?, local_date = ?, timezone = ? WHERE id = ?',
       [start.toISOString(), end, toLocalDate(start, timezone), timezone, sessionId],
     );
+    await rebuildSessionPRs(tx, s.owner_id, sessionId);
   });
 }
 
@@ -921,6 +967,10 @@ export async function deleteSession(sessionId: string) {
     await softDelete(tx, 'photos', 'session_id = ?', [sessionId]);
     await tx.execute('UPDATE sessions SET cover_photo_id = NULL WHERE id = ?', [sessionId]);
     await softDelete(tx, 'sessions', 'id = ?', [sessionId]);
+    const s = await tx.get<{ owner_id: string }>('SELECT owner_id FROM sessions WHERE id = ?', [
+      sessionId,
+    ]);
+    await rebuildSessionPRs(tx, s.owner_id, sessionId);
   });
 }
 
@@ -1040,3 +1090,64 @@ export function today(timezone: string): string {
 }
 
 export { addDays };
+
+/** "Save as plan" (US13, flows.md 10): a new plan from what a session did. */
+export async function savePlanFromSession(userId: string, sessionId: string, name: string) {
+  return db.writeTransaction(async (tx) => {
+    const rows = await tx.getAll<{
+      position: number;
+      exercise_id: string;
+      variation_id: string;
+      status: 'pending' | 'done' | 'skipped';
+      reps: string | null;
+    }>(
+      `SELECT se.position, se.exercise_id, se.variation_id, se.status,
+         (SELECT json_group_array(s.reps) FROM sets s WHERE s.session_entry_id = se.id
+            AND s.deleted_at IS NULL AND s.set_type <> 'warmup') AS reps
+       FROM session_entries se WHERE se.session_id = ? AND se.deleted_at IS NULL`,
+      [sessionId],
+    );
+    const seeds = planFromSession(
+      rows.map((r) => ({
+        position: r.position,
+        exerciseId: r.exercise_id,
+        variationId: r.variation_id,
+        status: r.status,
+        workingReps: r.reps ? (JSON.parse(r.reps) as (number | null)[]) : [],
+      })),
+    );
+    const planId = newId();
+    const now = nowIso();
+    await tx.execute(
+      `INSERT INTO plans (id, owner_id, name, visibility, reminder_enabled, created_at, updated_at)
+       VALUES (?, ?, ?, 'private', 0, ?, ?)`,
+      [planId, userId, name.trim().slice(0, 80) || 'New plan', now, now],
+    );
+    for (const s of seeds) {
+      await tx.execute(
+        `INSERT INTO plan_entries (id, owner_id, plan_id, position, exercise_id, preferred_variation_id,
+           target_sets, target_reps_min, target_reps_max, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          newId(),
+          userId,
+          planId,
+          s.position,
+          s.exerciseId,
+          s.preferredVariationId,
+          s.targetSets === null ? null : Math.min(s.targetSets, 50),
+          s.targetRepsMin,
+          s.targetRepsMax,
+          now,
+          now,
+        ],
+      );
+    }
+    return planId;
+  });
+}
+
+/** Private, or visible to every friend (FR-100). Specific shares are separate (plan_shares). */
+export async function setPlanVisibility(planId: string, visibility: 'private' | 'friends') {
+  await db.execute('UPDATE plans SET visibility = ? WHERE id = ?', [visibility, planId]);
+}

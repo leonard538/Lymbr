@@ -13,6 +13,7 @@ import {
 } from '@lymbr/shared';
 import { Button, Field, Screen, Segmented, Text } from '@/components/ui';
 import { addBodyMetric, today, updateProfile } from '@/db/actions';
+import { setWeeklyGoal } from '@/db/wellness';
 import { useProfile, useUserId } from '@/features/auth/AuthProvider';
 import { friendlyError, supabase } from '@/lib/supabase';
 import { space } from '@/theme/tokens';
@@ -61,6 +62,8 @@ export default function Onboarding() {
         weekly_goal: goal,
         onboarded_at: new Date().toISOString(),
       });
+      // The goal's history starts this week (FR-090).
+      if (goal !== null) await setWeeklyGoal(userId, goal, today(deviceTz), fields.weekStart);
     } finally {
       setBusy(false);
     }

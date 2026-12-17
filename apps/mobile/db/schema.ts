@@ -21,6 +21,8 @@ const profiles = new Table({
   timezone: column.text,
   weekly_goal: column.integer,
   streak_visibility: column.text,
+  current_streak_weeks: column.integer,
+  best_streak_weeks: column.integer,
   volume_guide_min: column.integer,
   volume_guide_max: column.integer,
   notification_settings: column.text,
@@ -213,7 +215,69 @@ const body_metrics = new Table(
   { indexes: { date: ['measured_on'] } },
 );
 
+// Rebuilt on the phone from sets, then synced so friends see PRs (flows.md 8).
+const personal_records = new Table(
+  {
+    ...std,
+    variation_id: column.text,
+    set_id: column.text,
+    session_id: column.text,
+    record_type: column.text,
+    unit_group: column.text,
+    weight_kg: column.real,
+    stack_level: column.real,
+    reps: column.integer,
+    volume_kg: column.real,
+    stack_volume: column.real,
+    achieved_on: column.text,
+    superseded_at: column.text,
+    improved: column.integer,
+  },
+  { indexes: { variation: ['variation_id'], session: ['session_id'], set: ['set_id'] } },
+);
+
+const gyms = new Table({
+  ...std,
+  name: column.text,
+  equipment_configured: column.integer,
+  last_used_at: column.text,
+});
+
+const gym_equipment = new Table(
+  { ...std, gym_id: column.text, equipment_id: column.text, learned: column.integer },
+  { indexes: { gym: ['gym_id'] } },
+);
+
+const nutrition_logs = new Table(
+  {
+    ...std,
+    log_date: column.text,
+    calories: column.integer,
+    protein_g: column.real,
+    carbs_g: column.real,
+    fat_g: column.real,
+    note: column.text,
+  },
+  { indexes: { date: ['log_date'] } },
+);
+
+const recovery_inputs = new Table({ ...std, recorded_at: column.text, readiness: column.integer });
+
+const muscle_soreness = new Table(
+  {
+    ...std,
+    recovery_input_id: column.text,
+    muscle_group_id: column.integer,
+    soreness: column.integer,
+    override: column.text,
+  },
+  { indexes: { input: ['recovery_input_id'] } },
+);
+
+const weekly_goals = new Table({ ...std, goal: column.integer, effective_from: column.text });
+
 // Local-only tables: never uploaded.
+
 /** Photo files waiting to upload (api.md 5.1): pending → uploaded / failed. */
 const photo_uploads = new Table(
   {
@@ -259,6 +323,13 @@ export const AppSchema = new Schema({
   sets,
   photos,
   body_metrics,
+  personal_records,
+  gyms,
+  gym_equipment,
+  nutrition_logs,
+  recovery_inputs,
+  muscle_soreness,
+  weekly_goals,
   photo_uploads,
   failed_uploads,
 });
@@ -271,5 +342,8 @@ export type SessionEntryRow = Database['session_entries'];
 export type SetRow = Database['sets'];
 export type VariationRow = Database['variations'];
 
-/** Synced tables whose array columns travel as JSON text locally. */
-export const ARRAY_COLUMNS: Record<string, string[]> = { plans: ['schedule_days'] };
+/** Synced array and jsonb columns travel as JSON text locally; parsed before upload. */
+export const ARRAY_COLUMNS: Record<string, string[]> = {
+  plans: ['schedule_days'],
+  profiles: ['notification_settings'],
+};

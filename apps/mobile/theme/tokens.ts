@@ -31,6 +31,12 @@ export const palettes = {
   },
 } as const;
 
+/** Muscle heatmap ramp, steps 0–4 (design.md 3.1). */
+export const heat = {
+  light: ['#E4E0D6', '#F2C9B2', '#E99A72', '#D9541E', '#8F3110'],
+  dark: ['#2A2925', '#4A2A1B', '#7A3A1E', '#C95424', '#F28A5A'],
+} as const;
+
 export type Palette = { [K in keyof (typeof palettes)['light']]: string };
 
 /**

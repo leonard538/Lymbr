@@ -8,7 +8,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@powersync/react-native';
 import {
   bodyWeightValueSchema,
+  formatRecord,
+  formatSets,
   formatShortDate,
+  setsPerMuscle,
+  variationMuscles,
   localTime,
   parseNumberInput,
   planChangesFromSession,
@@ -16,7 +20,18 @@ import {
   type PlanChanges,
   type SessionEntryLike,
 } from '@lymbr/shared';
-import { Button, Field, Loading, Screen, Section, Segmented, Tag, Text } from '@/components/ui';
+import { BodyMap } from '@/components/BodyMap';
+import {
+  Button,
+  Field,
+  Loading,
+  Row,
+  Screen,
+  Section,
+  Segmented,
+  Tag,
+  Text,
+} from '@/components/ui';
 import {
   MAX_PHOTOS,
   addBodyMetric,
@@ -32,6 +47,8 @@ import {
 import { db } from '@/db/database';
 import { useProfile, useUserId } from '@/features/auth/AuthProvider';
 import { addSessionPhoto, photoUri } from '@/features/photos/photos';
+import { useMuscleGroups, useSessionBests, useSessionMuscleSets } from '@/features/progress/data';
+import { BuddyTagger } from '@/features/social/BuddyTagger';
 import { useTheme } from '@/theme/theme';
 import { radius, space } from '@/theme/tokens';
 
@@ -47,6 +64,8 @@ interface SessionDetail {
   timezone: string;
   notes: string | null;
   visibility: 'private' | 'friends';
+  hide_gym: number;
+  gym_name: string | null;
 }
 
 interface PhotoRow {
@@ -64,8 +83,9 @@ export default function FinishSession() {
   const { profile } = useProfile();
 
   const { data: sessions, isLoading } = useQuery<SessionDetail>(
-    `SELECT s.*, EXISTS (SELECT 1 FROM plans p WHERE p.id = s.plan_id AND p.deleted_at IS NULL) AS plan_exists
-     FROM sessions s WHERE s.id = ? AND s.deleted_at IS NULL`,
+    `SELECT s.*, EXISTS (SELECT 1 FROM plans p WHERE p.id = s.plan_id AND p.deleted_at IS NULL) AS plan_exists,
+       g.name AS gym_name
+     FROM sessions s LEFT JOIN gyms g ON g.id = s.gym_id WHERE s.id = ? AND s.deleted_at IS NULL`,
     [id],
   );
   const { data: entryRows } = useQuery<{
@@ -97,6 +117,10 @@ export default function FinishSession() {
   const [planChanges, setPlanChanges] = useState<PlanChanges | null>(null);
   const [planDecision, setPlanDecision] = useState<'kept' | 'saved' | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hideGym, setHideGym] = useState<boolean | null>(null);
+  const bests = useSessionBests(id);
+  const muscleSets = useSessionMuscleSets(id);
+  const groups = useMuscleGroups();
 
   const entries: SessionEntryLike[] = entryRows.map((e) => ({
     id: e.id,
@@ -126,6 +150,19 @@ export default function FinishSession() {
   );
   const currentNotes = notes ?? session.notes ?? '';
   const currentVisibility = visibility ?? session.visibility;
+  const currentHideGym = hideGym ?? !!session.hide_gym;
+  const unit = profile?.display_unit ?? 'kg';
+  // Body map: primary muscles strong, secondary light (FR-070).
+  const steps: Record<string, number> = {};
+  for (const m of muscleSets.flatMap((x) =>
+    variationMuscles(x.exerciseMuscles, x.variationMuscles),
+  )) {
+    const slug = groups.find((g) => g.id === m.muscleGroupId)?.slug;
+    if (slug) steps[slug] = Math.max(steps[slug] ?? 0, m.role === 'primary' ? 3 : 1);
+  }
+  const perMuscle = [...setsPerMuscle(muscleSets, '0000-01-01', '9999-12-31')]
+    .sort((a, b) => b[1] - a[1])
+    .map(([mid, n]) => `${groups.find((g) => g.id === mid)?.name ?? 'Muscle'} ${formatSets(n)}`);
   const active = session.status === 'active';
   const started = new Date(session.started_at);
   const ended = session.ended_at ? new Date(session.ended_at) : active ? new Date() : null;
@@ -167,7 +204,11 @@ export default function FinishSession() {
           sessionId: id,
         });
       }
-      const fields = { notes: currentNotes.trim() || null, visibility: currentVisibility };
+      const fields = {
+        notes: currentNotes.trim() || null,
+        visibility: currentVisibility,
+        hideGym: currentHideGym,
+      };
       if (active) await finishSession(id, fields);
       else await updateSessionDetails(id, fields);
       router.dismissTo(active ? '/' : `/session/${id}`);
@@ -184,16 +225,50 @@ export default function FinishSession() {
         <Text variant="small" tone="ink2">
           {formatShortDate(session.local_date)} · {localTime(started, session.timezone)}
           {ended ? `–${localTime(ended, session.timezone)}` : ''}
+          {session.gym_name ? ` · ${session.gym_name}` : ''}
         </Text>
       }
       footer={<Button label={active ? 'Finish session' : 'Save'} onPress={done} loading={busy} />}
     >
+      {bests.length > 0 ? (
+        <View style={{ marginTop: space.l }}>
+          <Text variant="h2">
+            {bests.length} new {bests.length === 1 ? 'best' : 'bests'}
+          </Text>
+          {bests.map((b) => (
+            <Row
+              key={`${b.variationId}-${b.recordType}-${b.setId ?? 'session'}`}
+              title={b.variationName}
+              right={
+                <View style={{ flexDirection: 'row', gap: space.s, alignItems: 'center' }}>
+                  <Tag label="PR" kind="accent" />
+                  <Text variant="numS">{formatRecord(b, unit)}</Text>
+                </View>
+              }
+            />
+          ))}
+        </View>
+      ) : null}
+
       <Text variant="numM" style={{ marginTop: space.l }}>
         {summary.exercises} {summary.exercises === 1 ? 'exercise' : 'exercises'} · {summary.sets}{' '}
         {summary.sets === 1 ? 'set' : 'sets'}
         {summary.swapped ? ` · ${summary.swapped} swapped` : ''}
         {summary.skipped ? ` · ${summary.skipped} skipped` : ''}
       </Text>
+
+      {Object.keys(steps).length > 0 ? (
+        <Section title="Muscles">
+          <BodyMap
+            steps={steps}
+            width={120}
+            accessibilityLabel={`Muscles trained: ${perMuscle.join(', ')}`}
+          />
+          <Text variant="small" tone="ink2">
+            {perMuscle.join('   ')}
+          </Text>
+        </Section>
+      ) : null}
 
       {active && planChanges?.hasChanges ? (
         <Section title="Your plan">
@@ -301,7 +376,22 @@ export default function FinishSession() {
             ? 'Only you can see this session.'
             : 'Your friends can see this session. Photos stay private unless you share them.'}
         </Text>
+        {currentVisibility === 'friends' && session.gym_name ? (
+          <View style={{ marginTop: space.m }}>
+            <Segmented
+              options={[
+                { value: 'show', label: 'Show gym' },
+                { value: 'hide', label: 'Hide gym' },
+              ]}
+              value={currentHideGym ? 'hide' : 'show'}
+              onChange={(v) => setHideGym(v === 'hide')}
+              accessibilityLabel="Gym name for friends"
+            />
+          </View>
+        ) : null}
       </Section>
+
+      <BuddyTagger sessionId={id} />
     </Screen>
   );
 }

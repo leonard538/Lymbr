@@ -146,3 +146,9 @@ export async function retryFailedPhotos() {
   );
   await uploadPendingPhotos();
 }
+
+/** A friend's photo: there is no local file, only a short-lived signed URL. */
+export async function remotePhotoUri(storagePath: string): Promise<string | null> {
+  const { data } = await supabase.storage.from(BUCKET).createSignedUrl(storagePath, 3600);
+  return data?.signedUrl ?? null;
+}

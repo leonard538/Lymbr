@@ -2,7 +2,7 @@
 // none); the session opens ready to fill in.
 import { useState } from 'react';
 import { View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@powersync/react-native';
 import { addDays, firstError, parseNumberInput, sessionDateInputSchema } from '@lymbr/shared';
 import { Button, Field, Row, Screen, Section, Text } from '@/components/ui';
@@ -13,10 +13,11 @@ import { space } from '@/theme/tokens';
 
 export default function PastSession() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ date?: string }>();
   const userId = useUserId();
   const { profile } = useProfile();
   const tz = profile?.timezone ?? 'UTC';
-  const [date, setDate] = useState(addDays(today(tz), -1));
+  const [date, setDate] = useState(params.date ?? addDays(today(tz), -1));
   const [time, setTime] = useState('18:00');
   const [minutes, setMinutes] = useState('60');
   const [planId, setPlanId] = useState<string | null>(null);
