@@ -1,11 +1,42 @@
 # yaml-language-server: $schema=https://unpkg.com/@powersync/service-sync-rules@latest/schema/sync_rules.json
 #
 # PowerSync Sync Streams: what each user's phone downloads (data-model.md
-# section 8). The library and user_data streams arrive in T036, once the
-# tables exist. The local service reads this file at start; restart it after
+# section 8). The local service reads this file at start; restart it after
 # changes. Hosted instances: paste this file into the dashboard and deploy.
+#
+# Library rows sync even when inactive, so history keeps showing deactivated
+# exercises; search filters on is_active (flows.md section 18).
+# muscle_groups has a smallint key, exposed as a text id (data-model.md 10).
 
 config:
   edition: 3
 
-streams: {}
+streams:
+  library:
+    auto_subscribe: true
+    queries:
+      - SELECT CAST(id AS TEXT) AS id, slug, name, body_side FROM muscle_groups
+      - SELECT * FROM equipment WHERE owner_id IS NULL
+      - SELECT * FROM exercises WHERE owner_id IS NULL
+      - SELECT * FROM variations WHERE owner_id IS NULL
+      - SELECT * FROM exercise_muscles WHERE owner_id IS NULL
+      - SELECT * FROM variation_equipment WHERE owner_id IS NULL
+
+  user_data:
+    auto_subscribe: true
+    queries:
+      - SELECT * FROM profiles WHERE id = auth.user_id()
+      - SELECT * FROM equipment WHERE owner_id = auth.user_id()
+      - SELECT * FROM exercises WHERE owner_id = auth.user_id()
+      - SELECT * FROM variations WHERE owner_id = auth.user_id()
+      - SELECT * FROM exercise_muscles WHERE owner_id = auth.user_id()
+      - SELECT * FROM variation_equipment WHERE owner_id = auth.user_id()
+      - SELECT * FROM variation_muscles WHERE owner_id = auth.user_id()
+      - SELECT * FROM plans WHERE owner_id = auth.user_id()
+      - SELECT * FROM plan_entries WHERE owner_id = auth.user_id()
+      - SELECT * FROM plan_entry_alternatives WHERE owner_id = auth.user_id()
+      - SELECT * FROM sessions WHERE owner_id = auth.user_id()
+      - SELECT * FROM session_entries WHERE owner_id = auth.user_id()
+      - SELECT * FROM sets WHERE owner_id = auth.user_id()
+      - SELECT * FROM photos WHERE owner_id = auth.user_id()
+      - SELECT * FROM body_metrics WHERE owner_id = auth.user_id()
