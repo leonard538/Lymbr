@@ -175,6 +175,52 @@ export const sessionDateInputSchema = z.object({
   startTime: timeSchema,
 });
 
+// Gyms (FR-080).
+export const gymInputSchema = z.object({
+  name: name('gym name', 60),
+  equipmentIds: z.array(z.string()).max(200),
+});
+export type GymInput = z.infer<typeof gymInputSchema>;
+
+export const customEquipmentNameSchema = name('equipment name', 60);
+
+// Nutrition (FR-111): every field optional, but something must be entered.
+export const nutritionInputSchema = z
+  .object({
+    logDate: localDateSchema,
+    calories: z.number().int('Calories are a whole number.').min(0).max(20000).nullable(),
+    proteinG: z.number().min(0).max(2000).nullable(),
+    carbsG: z.number().min(0).max(2000).nullable(),
+    fatG: z.number().min(0).max(2000).nullable(),
+    note: z.string().max(500).nullable(),
+  })
+  .refine(
+    (n) =>
+      n.calories !== null ||
+      n.proteinG !== null ||
+      n.carbsG !== null ||
+      n.fatG !== null ||
+      (n.note !== null && n.note.trim() !== ''),
+    { message: 'Enter at least one value.' },
+  );
+export type NutritionInput = z.infer<typeof nutritionInputSchema>;
+
+// Recovery (FR-073).
+export const readinessSchema = z.number().int().min(1).max(5);
+export const sorenessSchema = z.number().int().min(0).max(3);
+
+// Volume guide (FR-072): sets per muscle per week.
+export const volumeGuideSchema = z
+  .object({ min: z.number().int().min(1).max(60), max: z.number().int().min(1).max(60) })
+  .refine((g) => g.min < g.max, { message: 'The low end must be below the high end.' });
+
+// Social (api.md 4.4, section 8).
+export const commentBodySchema = z
+  .string()
+  .trim()
+  .min(1, 'Write a comment first.')
+  .max(1000, 'Comments can be up to 1000 characters.');
+
 /** First error message of a failed parse, for a calm one-line message. */
 export function firstError(error: z.ZodError): string {
   return error.issues[0]?.message ?? 'Check the values and try again.';

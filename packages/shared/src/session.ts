@@ -214,3 +214,42 @@ export function formatTarget(
   if (reps !== null) return `${reps} reps`;
   return null;
 }
+
+export interface SaveAsPlanSource {
+  position: number;
+  exerciseId: string;
+  variationId: string;
+  status: EntryStatus;
+  /** Reps of the entry's working sets (warm-ups left out). */
+  workingReps: (number | null)[];
+}
+
+export interface PlanEntrySeed {
+  position: number;
+  exerciseId: string;
+  preferredVariationId: string;
+  targetSets: number | null;
+  targetRepsMin: number | null;
+  targetRepsMax: number | null;
+}
+
+/**
+ * "Save as plan" (US13, flows.md 10): the variations actually used, target
+ * sets = working sets done, rep range = lowest to highest reps done.
+ */
+export function planFromSession(entries: SaveAsPlanSource[]): PlanEntrySeed[] {
+  return [...entries]
+    .filter((e) => e.status !== 'skipped')
+    .sort(byPosition)
+    .map((e, i) => {
+      const reps = e.workingReps.filter((r): r is number => r !== null && r > 0);
+      return {
+        position: i,
+        exerciseId: e.exerciseId,
+        preferredVariationId: e.variationId,
+        targetSets: e.workingReps.length > 0 ? e.workingReps.length : null,
+        targetRepsMin: reps.length > 0 ? Math.min(...reps) : null,
+        targetRepsMax: reps.length > 0 ? Math.max(...reps) : null,
+      };
+    });
+}
