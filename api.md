@@ -267,7 +267,7 @@ Tagging can be done offline in the UI. The app stores pending tags locally and c
 
 | RPC | Behaviour |
 |---|---|
-| `delete_account` | Requires recent sign-in (token `iat` < 10 minutes). Marks the profile for deletion and fires a webhook to NestJS (§5.3). The app signs out and clears local data. |
+| `DELETE /v1/account` (NestJS, §6.1) | Not an RPC. Requires recent sign-in: the app re-enters the password for a fresh token, and the API refuses tokens with `iat` older than 10 minutes (`403 REAUTH_REQUIRED`). The API removes the user's storage objects, then deletes the auth user; rows go by `on delete cascade`. The app then signs out and clears local data. |
 
 Data export (US16) needs no API: the app builds CSV/JSON from local SQLite.
 
@@ -305,9 +305,9 @@ Base URL: `https://api.lymbr.app/v1` (placeholder). JSON only.
 |---|---|---|---|
 | GET | `/health` | none | Liveness check. |
 | POST | `/webhooks/notifications` | Webhook secret | Called by a Supabase database webhook on `notifications` insert. Sends push. |
-| POST | `/webhooks/account-deletion` | Webhook secret | Deletes the user's storage objects, then rows, then the auth user. |
-| POST | `/admin/wger-import` | Admin secret | Manually trigger a library import. |
-| GET | `/admin/wger-import/:runId` | Admin secret | Import status and counts. |
+| DELETE | `/account` | Supabase JWT, issued < 10 min ago | Deletes the caller's storage objects, then the auth user (rows cascade). `204`; `403 REAUTH_REQUIRED` for an older token. |
+| POST | `/admin/wger-import` | `x-admin-secret` header = `ADMIN_SECRET` | Run a library import now and return its counts. Also `pnpm --filter @lymbr/api import:wger`. |
+| GET | `/admin/wger-import/:runId` | Admin secret | Import status and counts. *(Not built yet; runs are recorded in `wger_import_runs`.)* |
 
 Scheduled jobs (not HTTP):
 

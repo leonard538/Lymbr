@@ -184,7 +184,7 @@ Fixed seed list used by the body map and volume tracking.
 | id | uuid PK | |
 | owner_id | uuid FK → profiles | Null for library exercises. |
 | source | content_source NN | |
-| wger_group_id | integer U | wger variation-group ID, if any. |
+| wger_key | text U | Import key: `group:<wger variation_group uuid>` for grouped exercises, `ex:<wger exercise id>` for ungrouped ones. wger's `variation_group` is a UUID, not an integer. |
 | name | text NN | |
 | description | text | |
 | category | text | e.g. Chest, Legs. |
@@ -614,7 +614,7 @@ The same logic exists in `packages/shared` so the phone shows the streak offline
 - `copy_plan(plan_id)`: copies plan, entries, alternatives, and any custom exercises/variations into caller's account; sets `copied_from_*`.
 - `respond_buddy_tag(id, accept)`: on accept, creates a session for the buddy with the same entries and empty sets.
 - `get_feed(before timestamptz, limit int)`: friends' shared sessions + streak milestones, newest first.
-- `delete_account()`: marks the account for deletion; NestJS removes storage objects and rows.
+- Account deletion is not an RPC: `DELETE /v1/account` on NestJS removes storage objects and the auth user; rows cascade (`api.md` §4.9).
 
 ---
 
@@ -730,3 +730,16 @@ SQLite on the phone has fewer types than Postgres:
 - Confirm PowerSync's attachment helper for photos. (Sync Streams were chosen over the deprecated Sync Rules in November 2026.)
 - Tables with non-uuid keys (`muscle_groups`, `wger_muscle_map`) need their key exposed as a text `id` column in the stream query.
 - Decide purge window for soft-deleted rows (30 days proposed).
+
+---
+
+## Built so far (phase 1 core, features 2.1–2.4)
+
+Differences from the tables above, decided while building:
+
+- `exercises.wger_key` replaces `wger_group_id` (see above). `variations` also has `license_name` and `license_author` for the CC-BY-SA credit.
+- `session_entries` has `target_sets`, `target_reps_min` and `target_reps_max`, copied from the plan when the session starts, so a session never reads the plan again.
+- `wger_import_runs` records each import (RLS on, no policies: only the secret key reads it). An import marks library rows it didn't see as `is_active = false`; it never deletes them.
+- Inactive library rows still sync, so old sessions can show their names. Search filters on `is_active`.
+- Not built yet: `personal_records`, `gyms` (`sessions.gym_id` has no foreign key yet), `weekly_goals`, `push_tokens`, `app_config`, and everything social.
+- Local-only tables in the app (never synced): `photo_uploads` (the photo upload queue) and `failed_uploads` (changes the server refused, shown in Settings).

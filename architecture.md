@@ -244,7 +244,7 @@ Pure function in `packages/shared`:
 - Body metrics, nutrition and recovery inputs have owner-only policies with no sharing path.
 - Photos: private bucket; signed URLs created only after a per-photo visibility check.
 - Mobile app holds only the Supabase publishable key; the secret key lives only in NestJS.
-- Account deletion: an RPC plus a NestJS job removes rows and storage objects.
+- Account deletion: `DELETE /v1/account` on NestJS, with a fresh token, removes storage objects and the auth user; rows cascade.
 
 ---
 
