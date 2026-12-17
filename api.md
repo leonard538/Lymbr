@@ -307,14 +307,14 @@ Base URL: `https://api.lymbr.app/v1` (placeholder). JSON only.
 | POST | `/webhooks/notifications` | Webhook secret | Called by a Supabase database webhook on `notifications` insert. Sends push. |
 | DELETE | `/account` | Supabase JWT, issued < 10 min ago | Deletes the caller's storage objects, then the auth user (rows cascade). `204`; `403 REAUTH_REQUIRED` for an older token. |
 | POST | `/admin/wger-import` | `x-admin-secret` header = `ADMIN_SECRET` | Run a library import now and return its counts. Also `pnpm --filter @lymbr/api import:wger`. |
-| GET | `/admin/wger-import/:runId` | Admin secret | Import status and counts. *(Not built yet; runs are recorded in `wger_import_runs`.)* |
+| GET | `/admin/wger-import/:runId` | Admin secret | Import status and counts from `wger_import_runs`; `404 NOT_FOUND` for an unknown id. |
 
 Scheduled jobs (not HTTP):
 
 | Job | Schedule | Purpose |
 |---|---|---|
 | wger import | Weekly | Refresh library (§6.3). |
-| Purge soft-deleted rows | Nightly | Hard-delete rows (and photo files) deleted more than 30 days ago. |
+| Purge soft-deleted rows | Nightly | Hard-delete rows (and photo files) deleted more than 30 days ago. Rows that history still references (a deleted custom variation used in old sets) are kept. RPCs `purgeable_photo_paths` and `purge_soft_deleted`, service role only. |
 | Prune push tokens | Weekly | Remove tokens not seen in 90 days or rejected by Expo. |
 
 ### 6.2 `POST /webhooks/notifications`
@@ -344,7 +344,11 @@ Behaviour:
 4. Send to all recipient's tokens via Expo Push in one batch.
 5. Set `notifications.pushed_at`. Remove tokens Expo reports as invalid.
 
-Response: `204`. Idempotent: if `pushed_at` is already set, do nothing.
+Response: `204`. Idempotent: the API claims the row with `update ... set pushed_at = now() where pushed_at is null`, so a repeated delivery sends nothing.
+
+How it is wired: an `after insert` trigger on `notifications` posts this body with `pg_net` to the URL stored in Supabase Vault as `push_webhook_url`, with header `x-webhook-secret` = Vault `push_webhook_secret` (the API's `WEBHOOK_SECRET`). Without those secrets the inbox still works and no push is sent.
+
+Settings keys in `profiles.notification_settings`: `like`, `comment`, `friend_request` (requests and acceptances), `plan_shared`, `buddy` (invites and acceptances). A missing key counts as on.
 
 **Plan reminders** don't use this endpoint. They are scheduled as local notifications on the phone (`expo-notifications`) from `plans.schedule_days` and `reminder_time`, so they work offline.
 

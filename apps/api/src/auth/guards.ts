@@ -27,6 +27,22 @@ export class AdminSecretGuard implements CanActivate {
   }
 }
 
+/**
+ * Database webhooks (notifications push) send the shared secret stored in
+ * Supabase Vault as push_webhook_secret (api.md section 6.2).
+ */
+@Injectable()
+export class WebhookSecretGuard implements CanActivate {
+  canActivate(context: ExecutionContext): boolean {
+    const expected = process.env.WEBHOOK_SECRET;
+    const given = context.switchToHttp().getRequest<Request>().header('x-webhook-secret');
+    if (!expected || !given || !safeEqual(given, expected)) {
+      throw apiError(401, 'INVALID_SIGNATURE', 'Webhook secret is missing or wrong.');
+    }
+    return true;
+  }
+}
+
 function tokenIssuedAt(token: string): number {
   const payload = token.split('.')[1] ?? '';
   try {

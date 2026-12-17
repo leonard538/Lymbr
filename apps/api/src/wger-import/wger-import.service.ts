@@ -13,6 +13,17 @@ export interface ImportSummary {
   deactivated: number;
 }
 
+export interface ImportRun {
+  id: string;
+  started_at: string;
+  finished_at: string | null;
+  status: 'running' | 'succeeded' | 'failed';
+  exercises_upserted: number;
+  variations_upserted: number;
+  deactivated: number;
+  error: string | null;
+}
+
 type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 interface Page<T> {
@@ -56,6 +67,17 @@ export class WgerImportService {
       url = page.next;
     }
     return rows;
+  }
+
+  /** A recorded run (GET /v1/admin/wger-import/:runId), or null. */
+  async getRun(runId: string): Promise<ImportRun | null> {
+    const { data, error } = await this.supabase.client
+      .from('wger_import_runs')
+      .select('*')
+      .eq('id', runId)
+      .maybeSingle<ImportRun>();
+    if (error) throw new Error(`load run: ${error.message}`);
+    return data;
   }
 
   async run(): Promise<ImportSummary> {
