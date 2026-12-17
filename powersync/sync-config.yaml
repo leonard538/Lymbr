@@ -7,6 +7,9 @@
 # Library rows sync even when inactive, so history keeps showing deactivated
 # exercises; search filters on is_active (flows.md section 18).
 # muscle_groups has a smallint key, exposed as a text id (data-model.md 10).
+#
+# Social tables (friendships, likes, comments, notifications, ...) are online
+# only and read through RPCs; friends' sessions are never synced.
 
 config:
   edition: 3
@@ -40,3 +43,10 @@ streams:
       - SELECT * FROM sets WHERE owner_id = auth.user_id()
       - SELECT * FROM photos WHERE owner_id = auth.user_id()
       - SELECT * FROM body_metrics WHERE owner_id = auth.user_id()
+      - SELECT * FROM personal_records WHERE owner_id = auth.user_id()
+      - SELECT * FROM gyms WHERE owner_id = auth.user_id()
+      - SELECT * FROM gym_equipment WHERE owner_id = auth.user_id()
+      - SELECT * FROM nutrition_logs WHERE owner_id = auth.user_id()
+      - SELECT * FROM recovery_inputs WHERE owner_id = auth.user_id()
+      - SELECT * FROM muscle_soreness WHERE owner_id = auth.user_id()
+      - SELECT * FROM weekly_goals WHERE owner_id = auth.user_id()
