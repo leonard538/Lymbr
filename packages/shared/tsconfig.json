@@ -7,7 +7,7 @@
     "outDir": "dist",
     "declaration": true,
     "sourceMap": true,
-    "types": ["jest"]
+    "types": ["jest", "node"]
   },
   "include": ["src"]
 }

@@ -14,3 +14,4 @@ export * from './calendar.js';
 export * from './swaps.js';
 export * from './progress.js';
 export * from './export.js';
+export * from './version.js';
